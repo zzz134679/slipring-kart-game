@@ -154,7 +154,7 @@ function resetRace(trackIndex) {
     progress: 3000 + i * 1000,
     offset: i % 2 === 0 ? -0.42 : 0.42,
     targetOffset: i % 2 === 0 ? -0.42 : 0.42,
-    skill: 0.865 + (i / 6) * 0.075 + (i === 0 ? -0.02 : 0),
+    skill: 0.905 + (i / 6) * 0.062 + (i === 0 ? -0.025 : 0),
     wobble: Math.random() * Math.PI * 2,
     inkUntil: 0,
     spinUntil: 0,
@@ -304,11 +304,11 @@ function updateRacers(dt) {
     const seg = findSegment(segments, r.progress);
     let target = MAX_SPEED * r.skill;
     // Corners cost speed; the leader is not a metronome.
-    target *= 1 - Math.min(0.30, Math.abs(seg.curve) * 0.055);
+    target *= 1 - Math.min(0.26, Math.abs(seg.curve) * 0.048);
     // Gentle rubber-banding keeps the pack — and its rings — in reach.
     const gap = r.progress - state.progress;
-    if (gap > 16000) target *= 0.955;
-    else if (gap < -12000) target *= 1.045;
+    if (gap > 14000) target *= 0.96;
+    else if (gap < -9000) target *= 1.05;
     // The nearest rival dawdles off the line: first ring, first success.
     if (r === state.racers[0] && now < 9) target *= 0.80;
     if (now < r.inkUntil) target *= 0.52;
