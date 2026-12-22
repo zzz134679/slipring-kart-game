@@ -136,6 +136,14 @@ function resetRace(trackIndex) {
   state.floaters.length = 0;
   state.confetti.length = 0;
   state.aiAttackAt = 16;
+  state.bumpCooldownUntil = 0;
+  state.oilCooldownUntil = 0;
+  state.shake = 0;
+  state.steer = 0;
+  state.touchSteer = 0;
+  state.touchDrift = false;
+  state.finishTime = null;
+  state.finishOrder = null;
 
   // Seven rivals on the grid ahead of you: two columns, staggered rows.
   // The nearest one (MOMO) is gentle off the line so your first wind-ring
@@ -373,14 +381,14 @@ function updatePlayer(dt) {
   state.playerX = clamp(state.playerX, -2.6, 2.6);
 
   // Speed: auto-accelerate, brake on ↓/S, caps by state.
-  let cap = MAX_SPEED;
-  if (boosting()) cap = MAX_SPEED * 1.36;
-  if (now < state.inkScreenUntil) cap = Math.min(cap, MAX_SPEED * 0.62);
-  if (spinning) cap = MAX_SPEED * 0.22;
   const onShortcut = seg.shortcut !== 0 && state.playerX > 1.02 && state.playerX < 1.92;
   const offroad = Math.abs(state.playerX) > 1 && !onShortcut;
-  if (offroad && pct > 0.30) cap = Math.min(cap, MAX_SPEED * 0.42);
+  let cap = MAX_SPEED;
+  if (boosting()) cap = MAX_SPEED * 1.36;
   if (onShortcut) cap = Math.max(cap, MAX_SPEED * 1.20);
+  if (offroad && pct > 0.30) cap = Math.min(cap, MAX_SPEED * 0.42);
+  if (now < state.inkScreenUntil) cap = Math.min(cap, MAX_SPEED * 0.62);
+  if (spinning) cap = MAX_SPEED * 0.22;
 
   const braking = keys.ArrowDown || keys.KeyS;
   if (braking) {
@@ -480,8 +488,13 @@ function updatePlayer(dt) {
     sfx.nearRing();
   }
 
-  // Item boxes, coins, oil on the player's segment.
-  for (const box of seg.boxes) {
+  // Item boxes, coins, oil on the player's segment and the one just
+  // crossed (at boost speed a frame can span more than one segment).
+  const segsHere = [seg];
+  const prevSeg = state.built.segments[(seg.index - 1 + state.built.segments.length) % state.built.segments.length];
+  if (prevSeg !== seg) segsHere.push(prevSeg);
+  for (const here of segsHere) {
+  for (const box of here.boxes) {
     if (!box.active && now >= box.respawnAt) box.active = true;
     if (box.active && Math.abs(state.playerX - box.offset) < 0.38 && !state.item) {
       box.active = false;
@@ -491,7 +504,7 @@ function updatePlayer(dt) {
       sfx.itemBox();
     }
   }
-  for (const coin of seg.coins) {
+  for (const coin of here.coins) {
     const reach = now < state.magnetUntil ? 1.0 : 0.34;
     if (!coin.taken && Math.abs(state.playerX - coin.offset) < reach) {
       coin.taken = true;
@@ -500,8 +513,9 @@ function updatePlayer(dt) {
       sfx.coin();
     }
   }
-  if (seg.oil && Math.abs(state.playerX - seg.oil.offset) < 0.34 &&
-      pct > 0.3 && !spinning) {
+  if (here.oil && Math.abs(state.playerX - here.oil.offset) < 0.34 &&
+      pct > 0.3 && !spinning && now >= (state.oilCooldownUntil || 0)) {
+    state.oilCooldownUntil = now + 2.5;
     if (now < state.shieldUntil || now < state.starUntil) {
       state.shieldUntil = 0;
       addFloater('护盾挡下了油渍!', W / 2, H * 0.6, '#38b6ff', 34);
@@ -513,6 +527,8 @@ function updatePlayer(dt) {
       addFloater('油渍打滑!', W / 2, H * 0.6, '#b9a7ff', 38);
       sfx.spin();
     }
+  }
+
   }
 
   // A rival behind may ink you when you run near the front.
@@ -546,8 +562,13 @@ function updatePlayer(dt) {
 function finishRace() {
   state.mode = 'finished';
   state.finishAt = state.time;
+  state.finishTime = state.raceTime;
   updateRank();
   state.finalRank = state.rank;
+  state.finishOrder = [
+    { name: 'YOU', body: RACERS[0].body, progress: state.progress, you: true },
+    ...state.racers.map((r) => ({ name: r.racer.name, body: r.racer.body, progress: r.progress })),
+  ].sort((a, b) => b.progress - a.progress);
   state.score += Math.max(0, (9 - state.finalRank)) * 500;
   showBanner(state.finalRank === 1 ? '🏆 1st — CHAMPION!' : `FINISH — 第 ${state.finalRank} 名`, 4);
   for (let i = 0; i < 130; i++) {
@@ -828,6 +849,8 @@ function renderWorld() {
     // Wind-rings first (they sit behind their kart, nearer the camera),
     // then the karts themselves.
     for (const r of state.racers) {
+      const ringRel = (r.progress - 680) - state.progress;
+      if (ringRel < -400 || ringRel > DRAW_DIST * SEG_LEN) continue;
       const ringSeg = findSegment(segments, r.progress - 680);
       if (ringSeg !== seg || now < r.ringReadyAt) continue;
       const pos = segScreenPos(seg, r.offset);
@@ -839,6 +862,8 @@ function renderWorld() {
       drawClipped(() => drawWindRing(ctx, pos.x, pos.y - w * 0.52, w, hot, state.time));
     }
     for (const r of state.racers) {
+      const kartRel = r.progress - state.progress;
+      if (kartRel < -600 || kartRel > DRAW_DIST * SEG_LEN) continue;
       const kartSeg = findSegment(segments, r.progress);
       if (kartSeg !== seg) continue;
       const pos = segScreenPos(seg, r.offset);
@@ -924,8 +949,9 @@ function pill(x, y, w, h, fill) {
 
 function fmtTime(t) {
   if (t === null || t === undefined) return '--:--.-';
-  const m = Math.floor(t / 60);
-  const s = t - m * 60;
+  const total = Math.round(t * 10) / 10;
+  const m = Math.floor(total / 60);
+  const s = total - m * 60;
   return `${m}:${s.toFixed(1).padStart(4, '0')}`;
 }
 
@@ -941,7 +967,7 @@ function renderHUD() {
   ctx.fillText(`LAP ${Math.min(state.lap, state.track.laps)}/${state.track.laps}`, 36, 46);
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
   ctx.font = '700 17px system-ui, sans-serif';
-  ctx.fillText(fmtTime(now), 176, 46);
+  ctx.fillText(fmtTime(state.mode === 'finished' && state.finishTime !== null ? state.finishTime : now), 176, 46);
 
   // Position, top right — big enough to read at thumbnail size.
   pill(W - 196, 16, 178, 58, 'rgba(10,16,40,0.66)');
@@ -1144,7 +1170,7 @@ function renderOverlays() {
 
   // Settlement card slides in shortly after crossing the line.
   if (state.mode === 'finished' && state.time - state.finishAt > 1.7) {
-    const order = [
+    const order = state.finishOrder || [
       { name: 'YOU', body: RACERS[0].body, progress: state.progress, you: true },
       ...state.racers.map((r) => ({ name: r.racer.name, body: r.racer.body, progress: r.progress })),
     ].sort((a, b) => b.progress - a.progress);
@@ -1159,7 +1185,7 @@ function renderOverlays() {
     ctx.fillStyle = '#fff';
     ctx.font = '800 23px system-ui, sans-serif';
     ctx.fillText(
-      `总时间 ${fmtTime(state.raceTime)} · 最快圈 ${fmtTime(state.bestLap)} · 穿环 ${state.sliprings} 次 · 最高连穿 ×${Math.max(1, state.maxCombo)}`,
+      `总时间 ${fmtTime(state.finishTime ?? state.raceTime)} · 最快圈 ${fmtTime(state.bestLap)} · 穿环 ${state.sliprings} 次 · 最高连穿 ×${Math.max(1, state.maxCombo)}`,
       W / 2, 188,
     );
     ctx.fillText(`金币 ${state.coins} · 分数 ${state.score} · 评级 ${rating}`, W / 2, 224);
@@ -1216,6 +1242,11 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+window.addEventListener('blur', () => {
+  for (const code of Object.keys(keys)) keys[code] = false;
+  mouseDown = false; mouseSteer = 0;
+  state.touchSteer = 0; state.touchDrift = false;
+});
 
 function canvasPoint(e) {
   const rect = canvas.getBoundingClientRect();
